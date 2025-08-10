@@ -16,6 +16,12 @@ class FileManagerApp(tk.Tk):
         # Path bar
         path_frame = tk.Frame(self)
         path_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        # Back button
+        back_btn = tk.Button(path_frame, text="↩ Back", command=self.go_back)
+        back_btn.pack(side=tk.LEFT, padx=5)
+        
+        # Path entry and buttons
         self.path_var = tk.StringVar(value=self.current_path)
         path_entry = tk.Entry(path_frame, textvariable=self.path_var, width=80)
         path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -25,22 +31,44 @@ class FileManagerApp(tk.Tk):
         browse_btn.pack(side=tk.LEFT, padx=5)
 
         # File list with scrollbar
-        tree_frame = tk.Frame(self)
-        tree_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
-        self.tree = ttk.Treeview(tree_frame, columns=("name", "type", "size", "date"), show="headings", selectmode="extended")
-        self.tree.heading("name", text="Name")
-        self.tree.heading("type", text="Type")
-        self.tree.heading("size", text="Size (bytes)")
-        self.tree.heading("date", text="Modified")
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.tree.bind("<Double-1>", self.on_double_click)
-        self.tree.bind("<<TreeviewSelect>>", self.on_select)
-        for col in ("name", "type", "size", "date"):
-            self.tree.heading(col, text=col.title(), command=lambda c=col: self.sort_by_column(c, False))
-        scrollbar = tk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        list_frame = tk.Frame(self)
+        list_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        
+        # Create Treeview
+        self.tree = ttk.Treeview(list_frame)
+        self.tree['columns'] = ('Type', 'Size', 'Modified')
+        
+        # Configure columns
+        self.tree.column('#0', width=200, stretch=tk.YES)
+        self.tree.column('Type', width=100, stretch=tk.NO)
+        self.tree.column('Size', width=100, stretch=tk.NO)
+        self.tree.column('Modified', width=150, stretch=tk.NO)
+        
+        # Configure headings
+        self.tree.heading('#0', text='Name', anchor=tk.W)
+        self.tree.heading('Type', text='Type', anchor=tk.W)
+        self.tree.heading('Size', text='Size', anchor=tk.W)
+        self.tree.heading('Modified', text='Modified', anchor=tk.W)
+        
+        # Add scrollbar
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
+        
+        # Pack everything
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        # Bind events
+        self.tree.bind('<<TreeviewSelect>>', self.on_select)
+        self.tree.bind('<Double-1>', self.on_double_click)
 
+        # Filename entry
+        filename_frame = tk.Frame(self)
+        filename_frame.pack(fill=tk.X, padx=5, pady=2)
+        tk.Label(filename_frame, text="Selected:").pack(side=tk.LEFT)
+        self.filename_entry = tk.Entry(filename_frame)
+        self.filename_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        
         # Buttons
         btn_frame = tk.Frame(self)
         btn_frame.pack(fill=tk.X, padx=5, pady=5)
@@ -100,33 +128,56 @@ class FileManagerApp(tk.Tk):
             self.load_files()
 
     def load_files(self):
-        self.tree.delete(*self.tree.get_children())
+        # Clear the tree
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+            
         try:
-            items = os.listdir(self.current_path)
-        except Exception as e:
-            messagebox.showerror("Error", str(e))
-            return
-        rows = []
-        for item in items:
-            try:
+            # List directory contents
+            for item in os.listdir(self.current_path):
+                # Skip hidden files and .git directory
+                if item.startswith('.'):
+                    continue
+                    
                 full_path = os.path.join(self.current_path, item)
-                if os.path.isdir(full_path):
-                    ftype = "Folder"
-                    size = "-"
-                else:
-                    ftype = "File"
-                    size = self.human_readable_size(os.path.getsize(full_path))
-                date = os.path.getmtime(full_path)
-                rows.append((item, ftype, size, self.format_date(date)))
-            except Exception:
-                continue
-        for item, ftype, size, date in rows:
-            self.tree.insert("", "end", iid=item, values=(item, ftype, size, date), text=item)
-    def on_select(self, event):
+                try:
+                    # Get file info
+                    stats = os.stat(full_path)
+                    
+                    # Determine type and size
+                    if os.path.isdir(full_path):
+                        file_type = "Folder"
+                        size = "-"
+                    else:
+                        file_type = "File"
+                        size = self.human_readable_size(stats.st_size)
+                    
+                    # Format date
+                    modified = self.format_date(stats.st_mtime)
+                    
+                    # Insert into tree
+                    self.tree.insert('', 'end', text=item, values=(file_type, size, modified))
+                except (PermissionError, OSError):
+                    # Skip files we can't access
+                    continue
+                except Exception as e:
+                    # Log other errors but continue
+                    print(f"Error processing {item}: {str(e)}")
+                    continue
+        except Exception as e:
+            messagebox.showerror("Error", f"Error accessing directory: {str(e)}")
+    def on_select(self, event=None):
+        # Clear entry field
+        self.filename_entry.delete(0, tk.END)
+        
+        # Get all selected items
         selected = self.tree.selection()
-        if selected:
-            self.tree.focus(selected[0])
-            self.tree.selection_set(selected)
+        
+        # If exactly one item is selected, show its name in entry
+        if len(selected) == 1:
+            item = selected[0]
+            name = self.tree.item(item, "text")
+            self.filename_entry.insert(0, name)
 
     def format_date(self, timestamp):
         import datetime
@@ -139,23 +190,52 @@ class FileManagerApp(tk.Tk):
             self.load_files()
         else:
             messagebox.showerror("Error", "Invalid directory")
+            
+    def go_back(self):
+        # Get parent directory
+        parent_path = os.path.dirname(self.current_path)
+        
+        # Check if we can go back (not at root)
+        if parent_path and parent_path != self.current_path:
+            self.current_path = parent_path
+            self.path_var.set(self.current_path)
+            self.load_files()
+        else:
+            messagebox.showinfo("Info", "Already at root directory")
 
     def on_double_click(self, event):
-        item = self.tree.focus()
+        # Get selected item
+        item = self.tree.selection()[0] if self.tree.selection() else None
         if not item:
             return
-        full_path = os.path.join(self.current_path, item)
+            
+        # Get item name and full path
+        name = self.tree.item(item, "text")
+        full_path = os.path.join(self.current_path, name)
+        
+        # If directory, navigate into it
         if os.path.isdir(full_path):
             self.current_path = full_path
             self.path_var.set(self.current_path)
             self.load_files()
+        else:
+            # For files, you could add custom handling here
+            # For example, open with default application
+            os.startfile(full_path)
 
     def get_selected_items(self):
-        items = self.tree.selection()
-        if not items:
-            messagebox.showinfo("Info", "No item selected.")
+        # Get selection
+        selection = self.tree.selection()
+        if not selection:
+            messagebox.showinfo("Info", "No items selected")
             return []
-        return [os.path.join(self.current_path, item) for item in items]
+            
+        # Get full paths for selected items
+        items = []
+        for item in selection:
+            name = self.tree.item(item, "text")
+            items.append(os.path.join(self.current_path, name))
+        return items
 
     def copy_item(self):
         src_items = self.get_selected_items()
@@ -229,7 +309,14 @@ class FileManagerApp(tk.Tk):
     def sort_by_column(self, col, reverse):
         l = [(self.tree.set(k, col), k) for k in self.tree.get_children("")]
         if col == "size":
-            l.sort(key=lambda t: int(t[0]) if t[0] != "-" else 0, reverse=reverse)
+            def parse_size(s):
+                if s == "-":
+                    return 0
+                num, unit = s.split()
+                num = float(num)
+                units = {'B': 1, 'KB': 1024, 'MB': 1024**2, 'GB': 1024**3, 'TB': 1024**4, 'PB': 1024**5}
+                return num * units.get(unit, 1)
+            l.sort(key=lambda t: parse_size(t[0]), reverse=reverse)
         else:
             l.sort(reverse=reverse)
         for index, (val, k) in enumerate(l):
@@ -239,7 +326,8 @@ class FileManagerApp(tk.Tk):
         item = self.tree.focus()
         if not item:
             return
-        full_path = os.path.join(self.current_path, item)
+        name = self.tree.item(item, 'text')
+        full_path = os.path.join(self.current_path, name)
         if os.path.isdir(full_path):
             self.current_path = full_path
             self.path_var.set(self.current_path)
