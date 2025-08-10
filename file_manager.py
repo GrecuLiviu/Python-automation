@@ -3,6 +3,12 @@ import shutil
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog
 from tkinter import ttk
+import mimetypes
+import zipfile
+from datetime import datetime
+import subprocess
+from PIL import Image, ImageTk
+import io
 
 class FileManagerApp(tk.Tk):
     def __init__(self):
@@ -10,7 +16,57 @@ class FileManagerApp(tk.Tk):
         self.title("Python File Manager")
         self.geometry("800x500")
         self.current_path = os.path.expanduser("~")
+        
+        # Initialize icons
+        self.icons = {}
+        self.load_icons()
+        
+        # Track selected items for operations
+        self.selected_items = []
+        
+        # Create and configure widgets
         self.create_widgets()
+        
+    def load_icons(self):
+        """Load and prepare icons for different file types"""
+        # Define icon characters (you can replace these with actual icons or images)
+        self.icons = {
+            'folder': '📁',
+            'file': '📄',
+            'image': '🖼️',
+            'text': '📝',
+            'audio': '🎵',
+            'video': '🎬',
+            'archive': '📦',
+            'pdf': '📕',
+            'code': '💻',
+            'unknown': '❓'
+        }
+        
+    def get_file_icon(self, file_path):
+        """Get the appropriate icon for a file based on its type"""
+        if os.path.isdir(file_path):
+            return self.icons['folder']
+            
+        # Get file type using mimetype
+        mime_type, _ = mimetypes.guess_type(file_path)
+        if mime_type:
+            main_type = mime_type.split('/')[0]
+            if main_type in ['image', 'audio', 'video']:
+                return self.icons[main_type]
+                
+        # Check file extension
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext in ['.txt', '.log', '.md']:
+            return self.icons['text']
+        elif ext in ['.pdf']:
+            return self.icons['pdf']
+        elif ext in ['.zip', '.rar', '.7z', '.tar', '.gz']:
+            return self.icons['archive']
+        elif ext in ['.py', '.java', '.cpp', '.html', '.css', '.js']:
+            return self.icons['code']
+            
+        return self.icons['file']
 
     def create_widgets(self):
         # Path bar
@@ -36,7 +92,9 @@ class FileManagerApp(tk.Tk):
         
         # Create Treeview
         self.tree = ttk.Treeview(list_frame)
-        self.tree['columns'] = ('Type', 'Size', 'Modified')
+        self.tree['columns'] = ('realname', 'Type', 'Size', 'Modified')
+        # Hide the realname column
+        self.tree['displaycolumns'] = ('Type', 'Size', 'Modified')
         
         # Configure columns
         self.tree.column('#0', width=200, stretch=tk.YES)
@@ -61,6 +119,15 @@ class FileManagerApp(tk.Tk):
         # Bind events
         self.tree.bind('<<TreeviewSelect>>', self.on_select)
         self.tree.bind('<Double-1>', self.on_double_click)
+        
+        # Create context menu
+        self.create_context_menu()
+        
+        # Add keyboard shortcuts
+        self.bind('<Control-c>', lambda e: self.copy_to_clipboard())
+        self.bind('<Control-x>', lambda e: self.cut_items())
+        self.bind('<Control-v>', lambda e: self.paste_items())
+        self.bind('<Delete>', lambda e: self.delete_item())
 
         # Filename entry
         filename_frame = tk.Frame(self)
@@ -79,32 +146,157 @@ class FileManagerApp(tk.Tk):
         tk.Button(btn_frame, text="Delete", command=self.delete_item).pack(side=tk.LEFT, padx=2)
         tk.Button(btn_frame, text="New Folder", command=self.create_folder).pack(side=tk.LEFT, padx=2)
         tk.Button(btn_frame, text="Refresh", command=self.refresh).pack(side=tk.LEFT, padx=2)
+    def open_item(self):
+        """Open the selected item with default application"""
+        items = self.get_selected_items()
+        if not items:
+            return
+            
+        for item in items:
+            try:
+                os.startfile(item)
+            except Exception as e:
+                messagebox.showerror("Error", f"Could not open {os.path.basename(item)}: {str(e)}")
+                
     def copy_to_clipboard(self):
+        """Copy selected items to clipboard"""
         src_items = self.get_selected_items()
         if not src_items:
             return
         self.clipboard_clear()
         self.clipboard_append("\n".join(src_items))
         self.copied_items = src_items
+        self.cut_operation = False
         messagebox.showinfo("Copied", f"Copied {len(src_items)} item(s) to clipboard.")
+        
+    def cut_items(self):
+        """Mark selected items for cutting"""
+        src_items = self.get_selected_items()
+        if not src_items:
+            return
+        self.clipboard_clear()
+        self.clipboard_append("\n".join(src_items))
+        self.copied_items = src_items
+        self.cut_operation = True
+        messagebox.showinfo("Cut", f"Cut {len(src_items)} item(s) to clipboard.")
 
     def paste_items(self):
+        """Paste items from clipboard"""
         if not hasattr(self, 'copied_items') or not self.copied_items:
             messagebox.showinfo("Paste", "Clipboard is empty.")
             return
+            
+        cut_operation = getattr(self, 'cut_operation', False)
         errors = []
+        
         for src in self.copied_items:
             dst = os.path.join(self.current_path, os.path.basename(src))
             try:
-                if os.path.isdir(src):
-                    shutil.copytree(src, dst)
+                if cut_operation:
+                    # Move operation
+                    shutil.move(src, dst)
                 else:
-                    shutil.copy2(src, dst)
+                    # Copy operation
+                    if os.path.isdir(src):
+                        shutil.copytree(src, dst)
+                    else:
+                        shutil.copy2(src, dst)
             except Exception as e:
-                errors.append(str(e))
+                errors.append(f"Error processing {os.path.basename(src)}: {str(e)}")
+                
+        # Clear clipboard after cut operation
+        if cut_operation:
+            self.copied_items = []
+            self.cut_operation = False
+            
         self.load_files()
+        
         if errors:
             messagebox.showerror("Paste Errors", "\n".join(errors))
+            
+    def rename_item(self):
+        """Rename selected item"""
+        items = self.get_selected_items()
+        if not items or len(items) > 1:
+            messagebox.showinfo("Rename", "Please select exactly one item to rename.")
+            return
+            
+        src = items[0]
+        old_name = os.path.basename(src)
+        new_name = simpledialog.askstring("Rename", "Enter new name:", initialvalue=old_name)
+        
+        if new_name and new_name != old_name:
+            try:
+                dst = os.path.join(os.path.dirname(src), new_name)
+                shutil.move(src, dst)
+                self.load_files()
+            except Exception as e:
+                messagebox.showerror("Error", f"Could not rename file: {str(e)}")
+                
+    def delete_item(self):
+        """Delete selected items"""
+        items = self.get_selected_items()
+        if not items:
+            return
+            
+        if len(items) == 1:
+            msg = f"Are you sure you want to delete '{os.path.basename(items[0])}'?"
+        else:
+            msg = f"Are you sure you want to delete {len(items)} items?"
+            
+        if messagebox.askyesno("Confirm Delete", msg):
+            errors = []
+            for item in items:
+                try:
+                    if os.path.isdir(item):
+                        shutil.rmtree(item)
+                    else:
+                        os.remove(item)
+                except Exception as e:
+                    errors.append(f"Error deleting {os.path.basename(item)}: {str(e)}")
+                    
+            self.load_files()
+            
+            if errors:
+                messagebox.showerror("Delete Errors", "\n".join(errors))
+                
+    def compress_items(self):
+        """Compress selected items into a zip file"""
+        items = self.get_selected_items()
+        if not items:
+            return
+            
+        # Ask for zip file name
+        default_name = "archive.zip"
+        if len(items) == 1:
+            default_name = os.path.basename(items[0]) + ".zip"
+            
+        zip_path = filedialog.asksaveasfilename(
+            defaultextension=".zip",
+            initialfile=default_name,
+            filetypes=[("Zip files", "*.zip"), ("All files", "*.*")]
+        )
+        
+        if not zip_path:
+            return
+            
+        try:
+            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+                for item in items:
+                    if os.path.isdir(item):
+                        base_path = os.path.dirname(item)
+                        for root, _, files in os.walk(item):
+                            for file in files:
+                                file_path = os.path.join(root, file)
+                                arcname = os.path.relpath(file_path, base_path)
+                                zf.write(file_path, arcname)
+                    else:
+                        zf.write(item, os.path.basename(item))
+                        
+            messagebox.showinfo("Success", "Items compressed successfully!")
+            
+        except Exception as e:
+            messagebox.showerror("Error", f"Error creating zip file: {str(e)}")
 
     def refresh(self):
         self.load_files()
@@ -134,6 +326,7 @@ class FileManagerApp(tk.Tk):
             
         try:
             # List directory contents
+            items = []
             for item in os.listdir(self.current_path):
                 # Skip hidden files and .git directory
                 if item.startswith('.'):
@@ -144,7 +337,8 @@ class FileManagerApp(tk.Tk):
                     # Get file info
                     stats = os.stat(full_path)
                     
-                    # Determine type and size
+                    # Get icon and type
+                    icon = self.get_file_icon(full_path)
                     if os.path.isdir(full_path):
                         file_type = "Folder"
                         size = "-"
@@ -153,19 +347,56 @@ class FileManagerApp(tk.Tk):
                         size = self.human_readable_size(stats.st_size)
                     
                     # Format date
-                    modified = self.format_date(stats.st_mtime)
+                    modified = datetime.fromtimestamp(stats.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
                     
-                    # Insert into tree
-                    self.tree.insert('', 'end', text=item, values=(file_type, size, modified))
+                    # Store item info
+                    items.append((item, icon, file_type, size, modified, stats.st_mtime))
+                    
                 except (PermissionError, OSError):
-                    # Skip files we can't access
                     continue
                 except Exception as e:
-                    # Log other errors but continue
                     print(f"Error processing {item}: {str(e)}")
                     continue
+                    
+            # Sort items (folders first, then by name)
+            items.sort(key=lambda x: (x[2] != "Folder", x[0].lower()))
+            
+            # Insert items into tree
+            for item, icon, file_type, size, modified, _ in items:
+                # Store both display text (with icon) and actual name separately
+                display_text = f"{icon} {item}"
+                iid = self.tree.insert('', 'end', text=display_text, 
+                                     values=(item, file_type, size, modified),
+                                     tags=(file_type.lower(),))
+                # Store the mapping between tree item and actual name
+                self.tree.set(iid, 'realname', item)
+                
         except Exception as e:
             messagebox.showerror("Error", f"Error accessing directory: {str(e)}")
+            
+    def create_context_menu(self):
+        """Create the right-click context menu"""
+        self.context_menu = tk.Menu(self, tearoff=0)
+        self.context_menu.add_command(label="Open", command=self.open_item)
+        self.context_menu.add_separator()
+        self.context_menu.add_command(label="Copy", command=self.copy_to_clipboard)
+        self.context_menu.add_command(label="Cut", command=self.cut_items)
+        self.context_menu.add_command(label="Paste", command=self.paste_items)
+        self.context_menu.add_separator()
+        self.context_menu.add_command(label="Rename", command=self.rename_item)
+        self.context_menu.add_command(label="Delete", command=self.delete_item)
+        self.context_menu.add_separator()
+        self.context_menu.add_command(label="Compress", command=self.compress_items)
+        
+        # Bind right-click event
+        self.tree.bind("<Button-3>", self.show_context_menu)
+        
+    def show_context_menu(self, event):
+        """Show the context menu at mouse position"""
+        try:
+            self.context_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.context_menu.grab_release()
     def on_select(self, event=None):
         # Clear entry field
         self.filename_entry.delete(0, tk.END)
@@ -204,26 +435,30 @@ class FileManagerApp(tk.Tk):
             messagebox.showinfo("Info", "Already at root directory")
 
     def on_double_click(self, event):
+        """Handle double-click on items using the actual filename without icons"""
         # Get selected item
         item = self.tree.selection()[0] if self.tree.selection() else None
         if not item:
             return
             
-        # Get item name and full path
-        name = self.tree.item(item, "text")
-        full_path = os.path.join(self.current_path, name)
-        
-        # If directory, navigate into it
-        if os.path.isdir(full_path):
-            self.current_path = full_path
-            self.path_var.set(self.current_path)
-            self.load_files()
-        else:
-            # For files, you could add custom handling here
-            # For example, open with default application
-            os.startfile(full_path)
+        try:
+            # Get the actual filename from the realname column
+            name = self.tree.set(item, 'realname')
+            full_path = os.path.join(self.current_path, name)
+            
+            # If directory, navigate into it
+            if os.path.isdir(full_path):
+                self.current_path = full_path
+                self.path_var.set(self.current_path)
+                self.load_files()
+            else:
+                # For files, open with default application
+                os.startfile(full_path)
+        except Exception as e:
+            messagebox.showerror("Error", f"Could not access {name}: {str(e)}")
 
     def get_selected_items(self):
+        """Get the full paths of selected items, using the actual filename without icons"""
         # Get selection
         selection = self.tree.selection()
         if not selection:
@@ -233,7 +468,8 @@ class FileManagerApp(tk.Tk):
         # Get full paths for selected items
         items = []
         for item in selection:
-            name = self.tree.item(item, "text")
+            # Get the actual filename from the realname column
+            name = self.tree.set(item, 'realname')
             items.append(os.path.join(self.current_path, name))
         return items
 
